@@ -34,7 +34,7 @@ details,.block{margin-top:16px;background:#211e30;padding:17px;border-radius:21p
 <section class="panel" hidden><h1>Expressions</h1><p id="forFace"></p>
 <div class="grid" id="moods"></div>
 </section>
-<section class="panel" hidden><h1>Settings</h1><small id="appVersion">Mochi app 0.12.5</small><button id="refreshApp" hidden>Refresh app</button><p>Connecting loads the saved settings from Mochi. Apply changes while connected to save them on your pet.</p>
+<section class="panel" hidden><h1>Settings</h1><small id="appVersion">Mochi app 0.12.6</small><button id="refreshApp" hidden>Refresh app</button><p>Connecting loads the saved settings from Mochi. Apply changes while connected to save them on your pet.</p>
 <div class="form"><div><label for="sleep">Sleep timer</label><select id="sleep"><option>1 minute</option><option>2 minutes</option><option selected>3 minutes</option><option>5 minutes</option><option>10 minutes</option><option>30 minutes</option></select>
 </div><div><label for="light">Brightness</label><select id="light"><option>Bright</option><option>Dim</option></select>
 </div><div><label for="rotate">Screen orientation</label><select id="rotate"><option>Normal</option><option>Rotate 180°</option></select>
@@ -514,8 +514,8 @@ async function deadline(job,limit=12000){
 }
 async function updateState(c){
  const a=await deadline(c.readValue());
- need(a.byteLength===20&&a.getUint8(0)===77&&a.getUint8(1)===85&&a.getUint8(2)===2,'Development unit · Customer updates require production hardware.');
- const state={phase:a.getUint8(3),error:a.getUint8(4),chunk:a.getUint8(5),offset:a.getUint32(6,true),build:a.getUint32(10,true),id:[...new Uint8Array(a.buffer,a.byteOffset+14,6)].map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase()};
+ need(a.byteLength===20&&a.getUint8(0)===77&&a.getUint8(1)===85&&[1,2].includes(a.getUint8(2)),'Unknown update protocol.');
+ const state={protocol:a.getUint8(2),phase:a.getUint8(3),error:a.getUint8(4),chunk:a.getUint8(5),offset:a.getUint32(6,true),build:a.getUint32(10,true),id:[...new Uint8Array(a.buffer,a.byteOffset+14,6)].map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase()};
  need(state.chunk>=16&&state.chunk<=240,'Unknown update protocol');return state
 }
 async function download(name){
@@ -547,7 +547,7 @@ async function checkUpdate(){
   if(expected&&st.build>=expected){try{localStorage.removeItem('ota-'+st.id)}catch{}}
   if(info.build<=st.build){updateLabel.textContent=expected&&st.build>=expected?'Update confirmed · No new updates detected':'No new updates detected';return}
   updateLabel.textContent='Update available · Preparing '+info.version+'…';
-  const pkg=await verified(info);
+  const pkg=await verified(info,st.protocol);
   if(session!==connectionID||pass!==checkGeneration)return;
   updateOffer={session,c,info,st,pkg};
   updateLabel.textContent='Update available · '+info.version+' · '+String(info.notes||'').slice(0,160)+' Charge Mochi first and keep it on during installation.';
@@ -560,7 +560,7 @@ async function transfer(offer,pkg,progress){
  const {c,info,session,st}=offer;
  function online(){need(port&&session===connectionID,'Disconnected')}
  online();const start=await updateState(c);
- need(start.id===st.id&&start.build===st.build&&info.build>start.build,'Device or firmware changed');
+ need(start.protocol===st.protocol&&start.id===st.id&&start.build===st.build&&info.build>start.build,'Device or firmware changed');
  const write=async bytes=>{online();await deadline(c.writeValueWithResponse(bytes))};
  async function ack(phase,offset){
   for(let tries=0;tries<120;tries++){
@@ -612,7 +612,7 @@ async function installRelease(){
 };
 window.addEventListener('beforeunload',e=>{if(updating){e.preventDefault();e.returnValue=''}});
 
-// Fetch while the phone still has internet. Send only the encrypted public release.
+// Fetch while the phone still has internet. Check the package format and digest before handing off to Mochi.
 const appleMobile=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const android=/Android/i.test(navigator.userAgent);
 function useWifi(){return appleMobile||(!android&&!navigator.bluetooth?.requestDevice)}
@@ -629,10 +629,13 @@ homeInstall.onclick=()=>updateBtn.click();
 function validInfo(info){
  need(Number.isSafeInteger(info.build)&&info.build>=1&&info.build<=4294967295&&info.version===versionOf(info.build)&&info.file==='mochi-'+info.version+'.bin'&&Number.isInteger(info.size)&&info.size>1131&&info.size<=1973868&&/^[a-f0-9]{64}$/.test(info.sha256),'Invalid release information');
 }
-async function verified(info){
+async function verified(info,protocol){
  const pkg=new Uint8Array(await (await download(info.file)).arrayBuffer());
  const data=new DataView(pkg.buffer,pkg.byteOffset,pkg.byteLength);
- need(pkg.length===info.size&&data.getUint32(0)===0x4d433332&&data.getUint32(4,true)===info.build&&data.getUint32(8,true)+16*Math.ceil(data.getUint32(8,true)/4096)===pkg.length-108,'Wrong firmware file');
+ const format=data.getUint32(0)-0x4d433330,n=data.getUint32(8,true);
+ need((format===1||format===2)&&(!protocol||protocol===format),'Update is for a different Mochi version.');
+ const overhead=format===2?16*Math.ceil(n/4096):0;
+ need(pkg.length===info.size&&data.getUint32(4,true)===info.build&&n>=1024&&n<=1966080&&n+overhead===pkg.length-108,'Wrong firmware file');
  const actual=[...new Uint8Array(await crypto.subtle.digest('SHA-256',pkg))].map(b=>b.toString(16).padStart(2,'0')).join('');
  need(actual===info.sha256,'Download damaged. Retry the update.');
  return pkg
@@ -669,7 +672,10 @@ $('#openWifi').onclick=()=>{
  const fresh=ready&&Date.now()-checked<600000?ready:null;
  const meta=new URLSearchParams({time:String(Date.now())});
  if(fresh)meta.set('build',String(fresh.build));
- if(fresh?.pkg)meta.set('from',location.origin);
+ if(fresh?.pkg){
+  meta.set('from',location.origin);
+  meta.set('format',String(fresh.pkg[3]-48))
+ }
  const url=localOrigin+'/#'+meta;
  if(!fresh?.pkg){window.open(url,'_blank','noopener,noreferrer');return}
  const child=window.open(url,'_blank');
