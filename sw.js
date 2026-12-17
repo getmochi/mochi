@@ -1,4 +1,4 @@
-const cacheName='mochi-0141-a',files=['./','./index.html','./manifest.webmanifest','./192.png','./512.png'];
+const cacheName='mochi-0142-a',files=['./','./index.html','./manifest.webmanifest','./192.png','./512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(files))));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const key of await caches.keys())if(/^mochi-0[0-9]+-a$/.test(key)&&key!==cacheName)await caches.delete(key);await self.clients.claim()})()));
 self.addEventListener('fetch',e=>{
